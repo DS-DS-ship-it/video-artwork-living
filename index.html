@@ -1,0 +1,1947 @@
+<!doctype html>
+<!--
+Living Artwork v7.0 (Stability + Palette/Blend fix + Reliable Recording)
+
+Fixes in this build:
+✅ Buttons work (removed duplicated function blocks / syntax traps).
+✅ Palette/Blend actually affects brush colors (stroke color pipeline uses palette/blend/hue/sat/bri).
+✅ Recording reliably produces a file (download + share fallback).
+✅ "Original Video Audio" no longer silent on Safari/iOS:
+   - Tries video.captureStream() audio track when available
+   - Else uses WebAudio "Video-Only" destination stream (NO MIC) as strict fallback.
+✅ Mic drives painting when selected (Mic / Video / Both), with "Mic Impact" clearly boosting influence.
+✅ Environment influences painting:
+   - Optional rear camera sampling (avg color + motion energy)
+   - Optional device motion tilt influences stroke angle + warp.
+
+Safari/iOS audio stability notes:
+- Keep the <video> element unmuted (muted=false) but set volume=0 to prevent double audio.
+- Monitor audio via WebAudio gains (Hear Video / Hear Mic).
+- Video decoding can stall if the element is muted; avoid video.muted=true.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Living Artwork v7.0</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin:0; background:#0b0c10; color:#e9eef5; font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial; }
+    .wrap { display:grid; grid-template-columns: 1fr 560px; gap:14px; padding:14px; }
+    canvas#view { width:100%; height:auto; border-radius:12px; background:#000; box-shadow: 0 12px 40px rgba(0,0,0,.55); display:block; }
+    .panel{
+      border:1px solid rgba(255,255,255,.10);
+      background: rgba(15,18,24,.7);
+      backdrop-filter: blur(10px);
+      border-radius:12px;
+      padding:12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35);
+      overflow:auto;
+      max-height: calc(100vh - 28px);
+    }
+    .row { display:flex; gap:10px; align-items:center; margin:10px 0; flex-wrap:wrap; }
+    .row label { flex: 1; min-width: 160px; opacity:.92; }
+    .row input[type="range"] { width: 260px; }
+    .row input[type="number"], .row select, textarea, input[type="color"] {
+      background:#0f131a; color:#e9eef5;
+      border:1px solid rgba(255,255,255,.12);
+      border-radius:8px; padding:6px;
+    }
+    textarea { width:100%; height:170px; font:12px/1.35 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+    .btn{
+      background: linear-gradient(135deg, rgba(64,240,190,.18), rgba(151,90,255,.18));
+      border:1px solid rgba(255,255,255,.14);
+      color:#e9eef5;
+      padding:10px 12px;
+      border-radius:10px;
+      cursor:pointer;
+      user-select:none;
+      transition: transform .08s ease, filter .12s ease;
+      white-space:nowrap;
+    }
+    .btn:active { transform: scale(.98); }
+    .btn.gray{ background: rgba(255,255,255,.06); }
+    .pill { padding:2px 8px; border-radius:999px; border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.05); font-size:12px; }
+    .small { font-size:12px; opacity:.78; }
+    .hr { height:1px; background:rgba(255,255,255,.10); margin:12px 0; }
+    .grid2 { display:grid; grid-template-columns: 1fr 1fr; gap:10px; }
+    .thumb { border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:8px; background:rgba(0,0,0,.18); }
+    .thumbTitle { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+    .thumbTitle b { font-size:12px; opacity:.9; }
+    .thumbTitle span { font-size:12px; opacity:.7; }
+    canvas.thumbC, video.thumbV { width:100%; height:auto; border-radius:10px; background:#000; display:block; }
+    .status { margin-top:10px; font-size:12px; opacity:.9; white-space:pre-wrap; }
+
+    .meterWrap{ display:flex; align-items:center; gap:10px; width:100%; }
+    .meterBar{
+      height:10px; flex:1;
+      border-radius:999px;
+      border:1px solid rgba(255,255,255,.12);
+      background:rgba(255,255,255,.06);
+      position:relative;
+      overflow:hidden;
+      min-width: 140px;
+    }
+    .meterFill{
+      position:absolute; left:0; top:0; bottom:0;
+      width:0%;
+      background:linear-gradient(90deg, rgba(90,180,255,.65), rgba(255,120,220,.75));
+    }
+    .warn { color:#ffd59a; }
+    .tight { gap:8px; }
+    .k { font-size:12px; opacity:.78; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <canvas id="view" width="1024" height="1024"></canvas>
+    <div class="small" style="padding:10px 2px;">
+      <b>v7.0</b>: Stable controls + palette/blend coloring + reliable recording + video-audio capture fallback.
+      <span class="warn">iOS note:</span> If downloads don’t auto-save, the recorder will open/share the file.
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <label><b>Living Artwork v7.0</b> <span class="pill" id="modePill">idle</span></label>
+      <span class="pill" id="audioPill">audio: off</span>
+      <span class="pill" id="recPill">rec: off</span>
+      <span class="pill" id="skillPill">skill: 0.00</span>
+    </div>
+
+    <div class="row">
+      <input id="file" type="file" accept="image/*,video/*"/>
+    </div>
+
+    <div class="row">
+      <button class="btn" id="start">Start</button>
+      <button class="btn gray" id="stop">Stop</button>
+      <button class="btn gray" id="resetBtn">Reset</button>
+      <button class="btn gray" id="panicBtn">Panic</button>
+      <button class="btn gray" id="micBtn">Enable Mic</button>
+      <button class="btn gray" id="envBtn">Enable Env Cam</button>
+      <button class="btn gray" id="calBtn">Calibrate (2s)</button>
+      <button class="btn" id="recBtn">Record</button>
+    </div>
+
+    <div class="row">
+      <label>Medium (Preset)</label>
+      <select id="medium">
+        <option value="photographic" selected>Photographic (clean)</option>
+        <option value="graphite">Graphite (pencil)</option>
+        <option value="charcoal">Charcoal (vine)</option>
+        <option value="conte">Conte / Chalk</option>
+        <option value="ink">Ink (pen & ink)</option>
+        <option value="marker">Marker (alcohol)</option>
+        <option value="pastel">Pastel (soft)</option>
+        <option value="watercolor">Watercolor (bloom)</option>
+        <option value="gouache">Gouache (flat)</option>
+        <option value="oil">Oil (impasto)</option>
+        <option value="acrylic">Acrylic (thick)</option>
+        <option value="spray">Spray / Airbrush</option>
+        <option value="etching">Etching / Engraving</option>
+        <option value="risograph">Risograph</option>
+        <option value="cyanotype">Cyanotype</option>
+        <option value="monotype">Monotype</option>
+        <option value="pixel">Pixel Art</option>
+        <option value="glitch">Glitch Neon</option>
+      </select>
+      <span class="small pill" id="mediumTag">preset</span>
+    </div>
+
+    <div class="row">
+      <label>View Mode</label>
+      <select id="viewMode">
+        <option value="composite" selected>Composite (src + paint)</option>
+        <option value="src">Source Only</option>
+        <option value="paint">Paint Only</option>
+        <option value="rawoverlay">Raw Video Overlay</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label>Brush Mode</label>
+      <select id="brushMode">
+        <option value="auto" selected>Auto (from Medium)</option>
+        <option value="wash">Wash</option>
+        <option value="drybrush">Drybrush</option>
+        <option value="stipple">Stipple</option>
+        <option value="hatch">Hatch</option>
+        <option value="rake">Rake</option>
+        <option value="ribbon">Ribbon</option>
+        <option value="calligraphy">Calligraphy</option>
+        <option value="knife">Knife</option>
+        <option value="splatter">Splatter</option>
+        <option value="airbrush">Airbrush</option>
+        <option value="contour">Contour</option>
+        <option value="smudge">Smudge</option>
+        <option value="bristle">Bristle</option>
+        <option value="edgeink">Edge Ink</option>
+        <option value="impasto">Impasto Dab</option>
+        <option value="pixel">Pixel Blocks</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label>Composite Op</label>
+      <select id="compOp">
+        <option value="source-over" selected>Normal</option>
+        <option value="overlay">Overlay</option>
+        <option value="soft-light">Soft Light</option>
+        <option value="hard-light">Hard Light</option>
+        <option value="screen">Screen</option>
+        <option value="multiply">Multiply</option>
+        <option value="color-dodge">Color Dodge</option>
+        <option value="difference">Difference</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label>Src Opacity</label>
+      <input id="srcOpacity" type="range" min="0" max="1" step="0.01" value="0.35"/>
+      <span class="small" id="srcOpacityV">0.35</span>
+    </div>
+
+    <div class="row">
+      <label>Paint Opacity</label>
+      <input id="paintOpacity" type="range" min="0" max="1" step="0.01" value="0.60"/>
+      <span class="small" id="paintOpacityV">0.60</span>
+    </div>
+
+    <div class="row">
+      <label>Feedback (persistence)</label>
+      <input id="feedback" type="range" min="0" max="1" step="0.01" value="0.92"/>
+      <span class="small" id="feedbackV">0.92</span>
+    </div>
+
+    <div class="row">
+      <label>Internal Scale</label>
+      <input id="scale" type="range" min="0.35" max="1" step="0.01" value="0.86"/>
+      <span class="small" id="scaleV">0.86</span>
+    </div>
+
+    <div class="row">
+      <label>Target FPS (cap)</label>
+      <input id="fps" type="number" min="8" max="60" step="1" value="30"/>
+      <span class="small" id="fpsNote"></span>
+    </div>
+
+    <div class="row">
+      <label>Max Brushes / Frame</label>
+      <input id="strokeRate" type="range" min="10" max="2400" step="1" value="650"/>
+      <span class="small" id="strokeRateV">650</span>
+    </div>
+
+    <div class="row">
+      <label>Brush Size</label>
+      <input id="brushSize" type="range" min="1" max="90" step="0.1" value="14"/>
+      <span class="small" id="brushSizeV">14.0</span>
+    </div>
+
+    <div class="row">
+      <label>Brush Mix (variety)</label>
+      <input id="brushMix" type="range" min="0" max="1" step="0.01" value="0.55"/>
+      <span class="small" id="brushMixV">0.55</span>
+    </div>
+
+    <div class="row">
+      <label>Grain Strength</label>
+      <input id="grain" type="range" min="0" max="1" step="0.01" value="0.30"/>
+      <span class="small" id="grainV">0.30</span>
+    </div>
+
+    <div class="row">
+      <label>Grain Motion</label>
+      <select id="grainMotion">
+        <option value="orbit" selected>Orbit (no drift)</option>
+        <option value="jitter">Jitter</option>
+        <option value="randomwalk">Random Walk</option>
+        <option value="pingpong">Ping-Pong</option>
+        <option value="swirl">Swirl</option>
+        <option value="drift">Drift (classic)</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label>Warp</label>
+      <input id="warp" type="range" min="0" max="1" step="0.01" value="0.18"/>
+      <span class="small" id="warpV">0.18</span>
+    </div>
+
+    <div class="row">
+      <label>Color Drift</label>
+      <input id="colorDrift" type="range" min="0" max="1" step="0.01" value="0.25"/>
+      <span class="small" id="colorDriftV">0.25</span>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="row">
+      <label><b>Paint Audio Source</b></label>
+      <select id="audioMode">
+        <option value="video" selected>Video</option>
+        <option value="mic">Mic</option>
+        <option value="both">Both</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label><b>Recorded Audio Track</b></label>
+      <select id="recAudioMode">
+        <option value="original" selected>Original Video Audio (no mic)</option>
+        <option value="mix">Paint Mix (Video+Mic)</option>
+        <option value="none">None (silent)</option>
+      </select>
+    </div>
+
+    <div class="row tight">
+      <label class="k">Strict “Original Only”</label>
+      <input id="strictOriginal" type="checkbox" checked/>
+      <span class="small">No mic leakage. If original unavailable → video-only WebAudio track.</span>
+    </div>
+
+    <div class="row">
+      <label><b>Playback (Monitor)</b></label>
+      <span class="small">Playback is via WebAudio (no double-audio).</span>
+    </div>
+
+    <div class="row tight">
+      <label class="k" style="flex:1;">Hear Video</label>
+      <input id="hearVideo" type="checkbox" checked/>
+      <input id="videoVol" type="range" min="0" max="1" step="0.01" value="0.85"/>
+      <span class="small" id="videoVolV">0.85</span>
+    </div>
+
+    <div class="row tight">
+      <label class="k" style="flex:1;">Hear Mic</label>
+      <input id="hearMic" type="checkbox"/>
+      <input id="micVol" type="range" min="0" max="1" step="0.01" value="0.35"/>
+      <span class="small" id="micVolV">0.35</span>
+    </div>
+
+    <div class="row">
+      <label>Mic Mix (when Both)</label>
+      <input id="micMix" type="range" min="0" max="1" step="0.01" value="0.70"/>
+      <span class="small" id="micMixV">0.70</span>
+    </div>
+
+    <div class="row">
+      <label>Mic Impact (obvious)</label>
+      <input id="micImpact" type="range" min="0" max="3" step="0.01" value="1.60"/>
+      <span class="small" id="micImpactV">1.60</span>
+    </div>
+
+    <div class="row">
+      <label>Silence Gate</label>
+      <input id="gate" type="range" min="0" max="0.20" step="0.001" value="0.015"/>
+      <span class="small" id="gateV">0.015</span>
+    </div>
+
+    <div class="row">
+      <label>Punch (attack)</label>
+      <input id="punch" type="range" min="0" max="1" step="0.01" value="0.45"/>
+      <span class="small" id="punchV">0.45</span>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="row">
+      <label><b>Environment Influence</b></label>
+      <input id="envInfluence" type="range" min="0" max="1" step="0.01" value="0.35"/>
+      <span class="small" id="envInfluenceV">0.35</span>
+    </div>
+
+    <div class="row tight">
+      <label class="k">Use Device Motion (tilt)</label>
+      <input id="motionToggle" type="checkbox"/>
+      <span class="small">Tilt affects stroke angle + warp.</span>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="row">
+      <label><b>Brush Color Controls</b></label>
+      <select id="colorMode">
+        <option value="source" selected>Use Source Colors</option>
+        <option value="palette">Use Palette</option>
+        <option value="blend">Blend (Source ↔ Palette ↔ Env)</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <label>Hue Shift</label>
+      <input id="hueShift" type="range" min="-180" max="180" step="1" value="0"/>
+      <span class="small" id="hueShiftV">0</span>
+    </div>
+
+    <div class="row">
+      <label>Saturation</label>
+      <input id="sat" type="range" min="0" max="2" step="0.01" value="1.05"/>
+      <span class="small" id="satV">1.05</span>
+    </div>
+
+    <div class="row">
+      <label>Brightness</label>
+      <input id="bri" type="range" min="0" max="2" step="0.01" value="1.00"/>
+      <span class="small" id="briV">1.00</span>
+    </div>
+
+    <div class="row tight">
+      <label class="k">Palette</label>
+      <input id="pal1" type="color" value="#f6d365"/>
+      <input id="pal2" type="color" value="#b6fbff"/>
+      <input id="pal3" type="color" value="#fda085"/>
+      <span class="small">used in Palette/Blend</span>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="row">
+      <label><b>Skill Evolution</b></label>
+      <span class="small">Increases edge/detail awareness over time.</span>
+    </div>
+
+    <div class="row">
+      <label>Learning Rate</label>
+      <input id="learnRate" type="range" min="0" max="1" step="0.01" value="0.55"/>
+      <span class="small" id="learnRateV">0.55</span>
+    </div>
+
+    <div class="row tight">
+      <label class="k">Show Diag Overlay</label>
+      <input id="diagToggle" type="checkbox"/>
+      <span class="small">only draws when enabled</span>
+    </div>
+
+    <div class="row">
+      <label><b>Audio Meter</b></label>
+      <div class="meterWrap">
+        <span class="pill" id="meterText">VID 0.000 | MIC 0.000 | MIX 0.000 | ENV 0.000</span>
+        <div class="meterBar"><div class="meterFill" id="meterFill"></div></div>
+      </div>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="grid2">
+      <div class="thumb">
+        <div class="thumbTitle"><b>RAW VIDEO</b><span id="rawInfo">n/a</span></div>
+        <video id="rawVideo" class="thumbV" playsinline loop></video>
+      </div>
+      <div class="thumb">
+        <div class="thumbTitle"><b>SRC</b><span id="srcInfo">n/a</span></div>
+        <canvas id="srcThumb" class="thumbC" width="320" height="180"></canvas>
+      </div>
+      <div class="thumb">
+        <div class="thumbTitle"><b>PAINT</b><span id="paintInfo">n/a</span></div>
+        <canvas id="paintThumb" class="thumbC" width="320" height="180"></canvas>
+      </div>
+      <div class="thumb">
+        <div class="thumbTitle"><b>POST</b><span id="postInfo">n/a</span></div>
+        <canvas id="postThumb" class="thumbC" width="320" height="180"></canvas>
+      </div>
+    </div>
+
+    <div class="hr"></div>
+
+    <div class="row">
+      <label><b>Diagnostics</b></label>
+      <button class="btn gray" id="clearLogBtn">Clear Log</button>
+    </div>
+    <textarea id="log" readonly></textarea>
+    <div class="status" id="status">Load an image or video, then Start.</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id)=>document.getElementById(id);
+  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+  const lerp=(a,b,t)=>a+(b-a)*t;
+  const TAU=Math.PI*2;
+
+  // ====== CANVASES ======
+  const view=$("view");
+  const vctx=view.getContext("2d",{alpha:false});
+  const VW=view.width, VH=view.height;
+
+  const src=document.createElement("canvas");
+  const paint=document.createElement("canvas");
+  const post=document.createElement("canvas");
+  const grainC=document.createElement("canvas");
+
+  // Env cam sampler
+  const envC=document.createElement("canvas");
+  envC.width=envC.height=128;
+  const envCtx=envC.getContext("2d",{alpha:false,willReadFrequently:true});
+  let envVideo=null, envStream=null, envEnabled=false;
+  let envAvg=[128,128,128];
+  let envEnergy=0; // 0..1
+
+  // Edge map (skill evolution)
+  const edgeC=document.createElement("canvas");
+  edgeC.width=edgeC.height=128;
+  const edgeCtx=edgeC.getContext("2d",{alpha:false,willReadFrequently:true});
+  let edgeHeat=null; // Float32Array
+  let edgeDirty=true;
+
+  let R=880;
+  function allocInternal(size){
+    R=size;
+    src.width=src.height=R;
+    paint.width=paint.height=R;
+    post.width=post.height=R;
+    grainC.width=grainC.height=256;
+  }
+  allocInternal(R);
+
+  const sctx=src.getContext("2d",{alpha:false,willReadFrequently:true});
+  const pctx=paint.getContext("2d",{alpha:false,willReadFrequently:true});
+  const postCtx=post.getContext("2d",{alpha:false});
+  const gctx=grainC.getContext("2d",{alpha:true});
+
+  // ====== UI ======
+  const fileEl=$("file");
+  const startBtn=$("start");
+  const stopBtn=$("stop");
+  const resetBtn=$("resetBtn");
+  const panicBtn=$("panicBtn");
+  const micBtn=$("micBtn");
+  const envBtn=$("envBtn");
+  const calBtn=$("calBtn");
+  const recBtn=$("recBtn");
+
+  const modePill=$("modePill");
+  const audioPill=$("audioPill");
+  const recPill=$("recPill");
+  const skillPill=$("skillPill");
+
+  const statusEl=$("status");
+  const logEl=$("log");
+  const clearLogBtn=$("clearLogBtn");
+
+  const viewModeEl=$("viewMode");
+  const mediumEl=$("medium");
+  const mediumTag=$("mediumTag");
+  const brushModeEl=$("brushMode");
+  const compOpEl=$("compOp");
+
+  const srcOpacityEl=$("srcOpacity");
+  const paintOpacityEl=$("paintOpacity");
+  const feedbackEl=$("feedback");
+  const scaleEl=$("scale");
+  const fpsEl=$("fps");
+  const strokeRateEl=$("strokeRate");
+  const brushSizeEl=$("brushSize");
+  const brushMixEl=$("brushMix");
+  const grainEl=$("grain");
+  const grainMotionEl=$("grainMotion");
+  const warpEl=$("warp");
+  const colorDriftEl=$("colorDrift");
+
+  const audioModeEl=$("audioMode");
+  const recAudioModeEl=$("recAudioMode");
+  const strictOriginalEl=$("strictOriginal");
+  const micMixEl=$("micMix");
+  const micImpactEl=$("micImpact");
+  const gateEl=$("gate");
+  const punchEl=$("punch");
+  const diagToggleEl=$("diagToggle");
+
+  const envInfluenceEl=$("envInfluence");
+  const motionToggleEl=$("motionToggle");
+
+  const colorModeEl=$("colorMode");
+  const hueShiftEl=$("hueShift");
+  const satEl=$("sat");
+  const briEl=$("bri");
+  const pal1El=$("pal1");
+  const pal2El=$("pal2");
+  const pal3El=$("pal3");
+
+  const learnRateEl=$("learnRate");
+
+  const hearVideoEl=$("hearVideo");
+  const videoVolEl=$("videoVol");
+  const hearMicEl=$("hearMic");
+  const micVolEl=$("micVol");
+  const videoVolV=$("videoVolV");
+  const micVolV=$("micVolV");
+
+  const meterText=$("meterText");
+  const meterFill=$("meterFill");
+
+  const rawVideoThumb=$("rawVideo");
+  const srcThumb=$("srcThumb");
+  const paintThumb=$("paintThumb");
+  const postThumb=$("postThumb");
+  const srcT=srcThumb.getContext("2d",{alpha:false});
+  const paintT=paintThumb.getContext("2d",{alpha:false});
+  const postT=postThumb.getContext("2d",{alpha:false});
+  const rawInfo=$("rawInfo");
+  const srcInfo=$("srcInfo");
+  const paintInfo=$("paintInfo");
+  const postInfo=$("postInfo");
+
+  function bindValue(el, out, digits=2){
+    const u=()=>out.textContent=(Number(el.value)).toFixed(digits);
+    el.addEventListener("input",u); u();
+  }
+  bindValue(srcOpacityEl,$("srcOpacityV"),2);
+  bindValue(paintOpacityEl,$("paintOpacityV"),2);
+  bindValue(feedbackEl,$("feedbackV"),2);
+  bindValue(scaleEl,$("scaleV"),2);
+  bindValue(strokeRateEl,$("strokeRateV"),0);
+  bindValue(brushSizeEl,$("brushSizeV"),1);
+  bindValue(brushMixEl,$("brushMixV"),2);
+  bindValue(grainEl,$("grainV"),2);
+  bindValue(warpEl,$("warpV"),2);
+  bindValue(colorDriftEl,$("colorDriftV"),2);
+  bindValue(micMixEl,$("micMixV"),2);
+  bindValue(micImpactEl,$("micImpactV"),2);
+  bindValue(gateEl,$("gateV"),3);
+  bindValue(punchEl,$("punchV"),2);
+  bindValue(videoVolEl, videoVolV, 2);
+  bindValue(micVolEl, micVolV, 2);
+  bindValue(envInfluenceEl, $("envInfluenceV"), 2);
+  bindValue(hueShiftEl, $("hueShiftV"), 0);
+  bindValue(satEl, $("satV"), 2);
+  bindValue(briEl, $("briV"), 2);
+  bindValue(learnRateEl, $("learnRateV"), 2);
+
+  function logLine(msg){
+    const t=new Date().toISOString().replace("T"," ").replace("Z","");
+    logEl.value+=`[${t}] ${msg}\n`;
+    logEl.scrollTop=logEl.scrollHeight;
+    try{console.log(msg);}catch{}
+  }
+  clearLogBtn.onclick=()=>logEl.value="";
+  function setStatus(msg){
+    statusEl.textContent=msg;
+    logLine(`STATUS: ${msg.replace(/\n/g," | ")}`);
+  }
+  window.addEventListener("error",(e)=>logLine(`WINDOW ERROR: ${e.message} @ ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection",(e)=>logLine(`PROMISE REJECTION: ${e.reason}`));
+
+  // ====== MEDIA ======
+  let hasVideo=false;
+  let video=null;
+  let img=null;
+  let running=false;
+  let sourceReady=false;
+  let paintSeeded=false;
+
+  function coverDrawTo(ctx2d, media){
+    const iw=media.videoWidth||media.naturalWidth;
+    const ih=media.videoHeight||media.naturalHeight;
+    if(!iw||!ih) return false;
+    const s=Math.max(R/iw,R/ih);
+    const dw=iw*s, dh=ih*s;
+    const dx=(R-dw)/2, dy=(R-dh)/2;
+    ctx2d.setTransform(1,0,0,1,0,0);
+    ctx2d.clearRect(0,0,R,R);
+    ctx2d.drawImage(media,dx,dy,dw,dh);
+    return true;
+  }
+
+  function seedPaintFromSource(){
+    if(!sourceReady) return;
+    pctx.setTransform(1,0,0,1,0,0);
+    pctx.globalCompositeOperation="source-over";
+    pctx.globalAlpha=1;
+    pctx.clearRect(0,0,R,R);
+    pctx.drawImage(src,0,0);
+    paintSeeded=true;
+    edgeDirty=true;
+    logLine("Seeded paint from source.");
+  }
+
+  function resizeInternal(){
+    const sc=clamp(Number(scaleEl.value)||0.86,0.35,1.0);
+    const newR=Math.max(320,Math.min(1024,Math.round(1024*sc)));
+    if(newR===R) return;
+
+    const oldS=document.createElement("canvas");
+    oldS.width=oldS.height=R;
+    oldS.getContext("2d").drawImage(src,0,0);
+
+    const oldP=document.createElement("canvas");
+    oldP.width=oldP.height=R;
+    oldP.getContext("2d").drawImage(paint,0,0);
+
+    allocInternal(newR);
+    sctx.drawImage(oldS,0,0,R,R);
+    pctx.drawImage(oldP,0,0,R,R);
+
+    edgeDirty=true;
+    logLine(`Internal resize: ${R}×${R} (scale=${sc.toFixed(2)})`);
+  }
+  scaleEl.addEventListener("input", resizeInternal);
+
+  function sampleFromVideo(){
+    if(!video) return;
+    if(video.readyState<2 || !video.videoWidth) return;
+    const ok=coverDrawTo(sctx,video);
+    if(ok){
+      sourceReady=true;
+      if(!paintSeeded) seedPaintFromSource();
+      edgeDirty=true;
+    }
+  }
+
+  function attachVideoCallbacks(v){
+    if(typeof v.requestVideoFrameCallback==="function"){
+      const cb=()=>{
+        if(hasVideo && video===v){
+          sampleFromVideo();
+          v.requestVideoFrameCallback(cb);
+        }
+      };
+      v.requestVideoFrameCallback(cb);
+      logLine("Using requestVideoFrameCallback.");
+    } else {
+      logLine("No requestVideoFrameCallback; using rAF sampling.");
+    }
+  }
+
+  // ====== PRESETS / MEDIUMS ======
+  const presets={
+    photographic:{ op:"soft-light", src:0.35, paint:0.62, fb:0.92, grain:0.22, warp:0.14, drift:0.18, brush:"wash", size:14, rate:650, mix:0.55 },
+    graphite:{ op:"multiply", src:0.55, paint:0.50, fb:0.90, grain:0.35, warp:0.10, drift:0.10, brush:"hatch", size:6, rate:1100, mix:0.75 },
+    charcoal:{ op:"multiply", src:0.55, paint:0.62, fb:0.88, grain:0.55, warp:0.14, drift:0.08, brush:"drybrush", size:10, rate:1200, mix:0.65 },
+    conte:{ op:"overlay", src:0.45, paint:0.62, fb:0.90, grain:0.48, warp:0.12, drift:0.14, brush:"bristle", size:11, rate:950, mix:0.60 },
+    ink:{ op:"difference", src:0.28, paint:0.72, fb:0.93, grain:0.18, warp:0.10, drift:0.20, brush:"edgeink", size:7, rate:900, mix:0.45 },
+    marker:{ op:"overlay", src:0.30, paint:0.70, fb:0.93, grain:0.18, warp:0.10, drift:0.25, brush:"ribbon", size:18, rate:650, mix:0.55 },
+    pastel:{ op:"soft-light", src:0.35, paint:0.70, fb:0.90, grain:0.55, warp:0.18, drift:0.20, brush:"stipple", size:16, rate:1200, mix:0.80 },
+    watercolor:{ op:"screen", src:0.28, paint:0.70, fb:0.86, grain:0.30, warp:0.26, drift:0.22, brush:"wash", size:22, rate:700, mix:0.60 },
+    gouache:{ op:"overlay", src:0.32, paint:0.78, fb:0.90, grain:0.22, warp:0.14, drift:0.15, brush:"impasto", size:18, rate:900, mix:0.55 },
+    oil:{ op:"soft-light", src:0.30, paint:0.82, fb:0.94, grain:0.16, warp:0.22, drift:0.12, brush:"knife", size:24, rate:800, mix:0.50 },
+    acrylic:{ op:"hard-light", src:0.25, paint:0.80, fb:0.93, grain:0.18, warp:0.20, drift:0.18, brush:"bristle", size:20, rate:1000, mix:0.65 },
+    spray:{ op:"screen", src:0.28, paint:0.78, fb:0.92, grain:0.22, warp:0.10, drift:0.28, brush:"airbrush", size:26, rate:1200, mix:0.55 },
+    etching:{ op:"multiply", src:0.50, paint:0.62, fb:0.94, grain:0.30, warp:0.10, drift:0.08, brush:"contour", size:6, rate:1400, mix:0.75 },
+    risograph:{ op:"overlay", src:0.35, paint:0.78, fb:0.92, grain:0.55, warp:0.10, drift:0.30, brush:"pixel", size:10, rate:900, mix:0.70 },
+    cyanotype:{ op:"screen", src:0.35, paint:0.65, fb:0.90, grain:0.30, warp:0.08, drift:0.12, brush:"wash", size:18, rate:650, mix:0.45 },
+    monotype:{ op:"soft-light", src:0.32, paint:0.76, fb:0.88, grain:0.24, warp:0.18, drift:0.22, brush:"smudge", size:26, rate:600, mix:0.55 },
+    pixel:{ op:"source-over", src:0.40, paint:0.70, fb:0.92, grain:0.10, warp:0.05, drift:0.15, brush:"pixel", size:9, rate:800, mix:0.55 },
+    glitch:{ op:"difference", src:0.30, paint:0.80, fb:0.95, grain:0.35, warp:0.28, drift:0.65, brush:"splatter", size:18, rate:1100, mix:0.65 }
+  };
+
+  function applyPreset(name){
+    const p=presets[name]||presets.photographic;
+    compOpEl.value=p.op;
+    srcOpacityEl.value=p.src;
+    paintOpacityEl.value=p.paint;
+    feedbackEl.value=p.fb;
+    grainEl.value=p.grain;
+    warpEl.value=p.warp;
+    colorDriftEl.value=p.drift;
+    brushModeEl.value="auto";
+    brushSizeEl.value=p.size;
+    strokeRateEl.value=p.rate;
+    brushMixEl.value=p.mix;
+    ["srcOpacity","paintOpacity","feedback","grain","warp","colorDrift","brushSize","strokeRate","brushMix"].forEach(id=>{
+      const el=$(id), out=$(id+"V");
+      if(el && out){
+        const digits=(id==="strokeRate")?0:(id==="brushSize")?1:2;
+        out.textContent=(Number(el.value)).toFixed(digits);
+      }
+    });
+    mediumTag.textContent=`${name}`;
+    setStatus(`Medium: ${name}`);
+  }
+  mediumEl.addEventListener("change",()=>applyPreset(mediumEl.value));
+
+  // ====== AUDIO GRAPH (VIDEO + MIC + DESTS) ======
+  let AC=null;
+
+  let analyserVideo=null, analyserMic=null;
+  let srcVideoNode=null;
+  let micStream=null, micNode=null;
+
+  // Mix destination for recording (video + mic) and meter
+  let mixDest=null;
+
+  // Video-only destination for "Original" fallback (NO MIC)
+  let videoOnlyDest=null;
+
+  // Monitor gains
+  let monitorVideoGain=null, monitorMicGain=null;
+
+  let vidRMS=0, micRMS=0, mixRMS=0;
+  let silenceFloor=0;
+
+  async function ensureAudioGraph(){
+    if(AC) return;
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    analyserVideo = AC.createAnalyser(); analyserVideo.fftSize=1024; analyserVideo.smoothingTimeConstant=0.80;
+    analyserMic   = AC.createAnalyser(); analyserMic.fftSize=1024; analyserMic.smoothingTimeConstant=0.80;
+
+    mixDest = AC.createMediaStreamDestination();
+    videoOnlyDest = AC.createMediaStreamDestination();
+
+    monitorVideoGain = AC.createGain();
+    monitorMicGain   = AC.createGain();
+    monitorVideoGain.gain.value = 0;
+    monitorMicGain.gain.value = 0;
+    monitorVideoGain.connect(AC.destination);
+    monitorMicGain.connect(AC.destination);
+
+    audioPill.textContent = `audio: ${audioModeEl.value} (${AC.state})`;
+    logLine(`AudioContext created. state=${AC.state} sampleRate=${AC.sampleRate}`);
+  }
+
+  async function resumeAudio(){
+    if(!AC) return;
+    if(AC.state==="suspended"){
+      try{ await AC.resume(); logLine("AudioContext resumed."); }
+      catch(e){ logLine("AudioContext resume failed: "+e); }
+    }
+    audioPill.textContent = `audio: ${audioModeEl.value} (${AC.state})`;
+  }
+
+  function setMonitorGains(){
+    if(!monitorVideoGain || !monitorMicGain) return;
+    monitorVideoGain.gain.value = hearVideoEl.checked ? Number(videoVolEl.value) : 0.0;
+    monitorMicGain.gain.value   = hearMicEl.checked ? Number(micVolEl.value) : 0.0;
+
+    // Safari/iOS: keep element unmuted; silence element output with volume=0
+    if(video){
+      video.muted = false;
+      video.volume = 0.0;
+    }
+  }
+  hearVideoEl.addEventListener("change", setMonitorGains);
+  hearMicEl.addEventListener("change", setMonitorGains);
+  videoVolEl.addEventListener("input", setMonitorGains);
+  micVolEl.addEventListener("input", setMonitorGains);
+
+  function hookVideoAudio(){
+    if(!AC || !video) return;
+    try{
+      if(!srcVideoNode){
+        srcVideoNode = AC.createMediaElementSource(video);
+        logLine("MediaElementSource created for video.");
+      }
+      // Clear previous
+      try{ srcVideoNode.disconnect(); }catch{}
+
+      // analyser
+      srcVideoNode.connect(analyserVideo);
+
+      // recording destinations
+      srcVideoNode.connect(mixDest);        // (video contributes to mix)
+      srcVideoNode.connect(videoOnlyDest);  // (video-only)
+
+      // monitor
+      srcVideoNode.connect(monitorVideoGain);
+
+      setMonitorGains();
+    }catch(e){
+      logLine("hookVideoAudio failed: "+e);
+    }
+  }
+
+  async function enableMic(){
+    await ensureAudioGraph();
+    await resumeAudio();
+    try{
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation:true, noiseSuppression:true, autoGainControl:true }
+      });
+      if(micNode){ try{ micNode.disconnect(); }catch{} micNode=null; }
+      micNode = AC.createMediaStreamSource(micStream);
+      micNode.connect(analyserMic);
+      micNode.connect(mixDest);
+      micNode.connect(monitorMicGain);
+      setMonitorGains();
+      setStatus("Mic enabled. Speak/clap — MIC meter should jump.");
+      logLine("Mic enabled.");
+    }catch(e){
+      setStatus("Mic failed.\nSafari Settings → Websites → Microphone → Allow\n\n"+e);
+      logLine("Mic enable failed: "+e);
+    }
+  }
+  micBtn.onclick = () => enableMic();
+
+  function rmsFromAnalyser(an){
+    if(!an) return 0;
+    const buf=new Uint8Array(an.fftSize);
+    an.getByteTimeDomainData(buf);
+    let sum=0;
+    for(let i=0;i<buf.length;i++){
+      const v=(buf[i]-128)/128;
+      sum+=v*v;
+    }
+    return Math.sqrt(sum/buf.length);
+  }
+
+  async function calibrateSilence(){
+    await ensureAudioGraph();
+    await resumeAudio();
+    setStatus("Calibrating silence for 2 seconds… stay quiet.");
+    let acc=0, n=0;
+    const t0=performance.now();
+    while(performance.now()-t0<2000){
+      const v=rmsFromAnalyser(analyserVideo);
+      const m=rmsFromAnalyser(analyserMic);
+      const mode=audioModeEl.value;
+      const mm=Number(micMixEl.value);
+      let mix=0;
+      if(mode==="video") mix=v;
+      else if(mode==="mic") mix=m;
+      else mix = (1-mm)*v + mm*m;
+      acc+=mix; n++;
+      await new Promise(r=>setTimeout(r,33));
+    }
+    silenceFloor = (n? acc/n : 0);
+    setStatus(`Silence calibrated. Floor=${silenceFloor.toFixed(4)}. Now speak/play audio.`);
+    logLine(`Silence floor set to ${silenceFloor}`);
+  }
+  calBtn.onclick=()=>calibrateSilence();
+
+  // ====== ENV CAM ======
+  function stopEnvCam(){
+    try{ if(envStream) envStream.getTracks().forEach(t=>t.stop()); }catch{}
+    envStream=null; envVideo=null; envEnabled=false;
+    envBtn.textContent="Enable Env Cam";
+    logLine("Env cam stopped.");
+  }
+
+  async function enableEnvCam(){
+    try{
+      envStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+      envVideo = document.createElement("video");
+      envVideo.playsInline = true;
+      envVideo.muted = true;
+      envVideo.srcObject = envStream;
+      await envVideo.play();
+      envEnabled=true;
+      envBtn.textContent="Disable Env Cam";
+      logLine("Env cam enabled.");
+      setStatus("Environment camera enabled. It now affects brush color + flow.");
+    }catch(e){
+      envEnabled=false;
+      envBtn.textContent="Enable Env Cam";
+      logLine("Env cam enable failed: "+e);
+      setStatus("Env cam failed. Allow Camera permissions.\n\n"+e);
+    }
+  }
+  envBtn.onclick=()=>{ envEnabled ? stopEnvCam() : enableEnvCam(); };
+
+  function updateEnvSample(){
+    if(!envEnabled || !envVideo || envVideo.readyState<2 || !envVideo.videoWidth) return;
+    envCtx.drawImage(envVideo, 0, 0, envC.width, envC.height);
+    const d = envCtx.getImageData(0,0,envC.width,envC.height).data;
+    let r=0,g=0,b=0;
+    for(let i=0;i<d.length;i+=4){ r+=d[i]; g+=d[i+1]; b+=d[i+2]; }
+    const n=d.length/4;
+    r/=n; g/=n; b/=n;
+    const dr=r-envAvg[0], dg=g-envAvg[1], db=b-envAvg[2];
+    const diff=Math.sqrt(dr*dr+dg*dg+db*db)/255;
+    envAvg[0]=r; envAvg[1]=g; envAvg[2]=b;
+    envEnergy = lerp(envEnergy, clamp(diff*2.2,0,1), 0.20);
+  }
+
+  // ====== DEVICE MOTION ======
+  let tiltX=0, tiltY=0;
+  async function maybeEnableMotion(){
+    if(!motionToggleEl.checked) return;
+    try{
+      if(typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function"){
+        const res = await DeviceMotionEvent.requestPermission();
+        logLine("DeviceMotion permission: "+res);
+        if(res !== "granted"){
+          setStatus("Device motion permission not granted.");
+          motionToggleEl.checked=false;
+          return;
+        }
+      }
+      window.addEventListener("deviceorientation", (e)=>{
+        const g=(e.gamma||0)/45;
+        const b=(e.beta||0)/45;
+        tiltX = lerp(tiltX, clamp(g,-1,1), 0.2);
+        tiltY = lerp(tiltY, clamp(b,-1,1), 0.2);
+      }, {passive:true});
+      setStatus("Device motion enabled. Tilt influences strokes.");
+    }catch(e){
+      logLine("DeviceMotion failed: "+e);
+      setStatus("Device motion failed.\n\n"+e);
+      motionToggleEl.checked=false;
+    }
+  }
+  motionToggleEl.addEventListener("change",()=>{ if(motionToggleEl.checked) maybeEnableMotion(); });
+
+  // ====== RECORDING ======
+  let recorder=null;
+  let recChunks=[];
+  let recording=false;
+  let lastRecUrl=null;
+
+  function chooseMime(){
+    const tries=[
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm"
+    ];
+    for(const t of tries){
+      if(window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) return t;
+    }
+    return "";
+  }
+
+  function getCaptureStreamAudioTrack(){
+    try{
+      if(!video) return null;
+      if(typeof video.captureStream==="function"){
+        const vs = video.captureStream();
+        const tracks = vs.getAudioTracks();
+        if(tracks && tracks.length) return tracks[0];
+      }
+    }catch(e){
+      logLine("captureStream track fetch failed: "+e);
+    }
+    return null;
+  }
+
+  async function shareOrDownloadBlob(blob, filename){
+    // Always create a URL we can show/open
+    if(lastRecUrl){ try{ URL.revokeObjectURL(lastRecUrl); }catch{} }
+    const url=URL.createObjectURL(blob);
+    lastRecUrl=url;
+
+    // Prefer Web Share on iOS when possible
+    try{
+      const file = new File([blob], filename, {type: blob.type || "video/webm"});
+      if(navigator.canShare && navigator.canShare({files:[file]})){
+        await navigator.share({files:[file], title: filename});
+        logLine("Shared recording via Web Share.");
+        return;
+      }
+    }catch(e){
+      // keep going
+    }
+
+    // Try standard anchor download
+    const a=document.createElement("a");
+    a.href=url;
+    a.download=filename;
+    a.rel="noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    // As a fallback, open the blob in a new tab (iOS Safari often requires this)
+    setTimeout(()=>{
+      try{ window.open(url, "_blank", "noopener"); }catch{}
+    }, 300);
+
+    setStatus("Recording ready. If it didn't auto-save, it opened in a new tab — use Share/Save from there.");
+  }
+
+  async function startRecording(){
+    try{
+      if(!window.MediaRecorder){
+        setStatus("MediaRecorder not supported in this browser.");
+        return;
+      }
+
+      await ensureAudioGraph();
+      await resumeAudio();
+
+      // Keep video alive
+      if(video){
+        try{ await video.play(); }catch{}
+        hookVideoAudio();
+        setMonitorGains();
+      }
+
+      const capFps = Math.max(10, Number(fpsEl.value)||30);
+      const canvasStream = view.captureStream(capFps);
+
+      const rMode = recAudioModeEl.value; // original | mix | none
+      const strict = !!strictOriginalEl.checked;
+
+      if(rMode==="original"){
+        // 1) try true element audio track
+        let track = getCaptureStreamAudioTrack();
+        if(track && track.readyState==="live"){
+          canvasStream.addTrack(track);
+          logLine("Recording audio: ORIGINAL via video.captureStream().");
+        } else {
+          // 2) Safari/iOS fallback: WebAudio video-only dest track (NO MIC)
+          const vt = (videoOnlyDest && videoOnlyDest.stream.getAudioTracks && videoOnlyDest.stream.getAudioTracks()[0]) || null;
+          if(vt){
+            canvasStream.addTrack(vt);
+            logLine("Recording audio: VIDEO-ONLY WebAudio fallback (no mic).");
+            if(strict) setStatus("Note: Using WebAudio video-only track (Safari fallback). No mic is included.");
+          } else {
+            logLine("Recording audio: ORIGINAL unavailable. Recording will be silent.");
+            setStatus("Original video audio track not available here. Recording will be silent (strict).");
+          }
+        }
+      } else if(rMode==="mix"){
+        const mt = (mixDest && mixDest.stream.getAudioTracks && mixDest.stream.getAudioTracks()[0]) || null;
+        if(mt){
+          canvasStream.addTrack(mt);
+          logLine("Recording audio: MIX (video+mic).");
+        } else {
+          logLine("Recording audio: MIX unavailable; silent.");
+          setStatus("Mix audio unavailable (no audio graph). Recording silent.");
+        }
+      } else {
+        logLine("Recording audio: NONE (silent).");
+      }
+
+      const mime=chooseMime();
+      recorder = new MediaRecorder(canvasStream, mime?{mimeType:mime}:{});
+      recChunks=[];
+
+      recorder.ondataavailable=(e)=>{ if(e.data && e.data.size) recChunks.push(e.data); };
+      recorder.onerror=(e)=>{ logLine("Recorder error: "+(e.error||e.name||e)); };
+
+      recorder.onstop=async()=>{
+        try{
+          const type = recChunks[0]?.type || "video/webm";
+          const blob=new Blob(recChunks,{type});
+          const name=`living_artwork_${Date.now()}.webm`;
+          logLine(`Recording stopped. type=${type} bytes=${blob.size}`);
+          await shareOrDownloadBlob(blob, name);
+        }catch(e){
+          logLine("onstop handler failed: "+e);
+          setStatus("Recording finished but could not auto-download. Check console/log.");
+        }
+      };
+
+      recorder.start(250);
+      recording=true;
+      recPill.textContent="rec: on";
+      recBtn.textContent="Stop Rec";
+      logLine(`Recording started. mime=${mime||"(default)"}`);
+    }catch(e){
+      setStatus("Recording failed.\n\n"+e);
+      logLine("Recording start failed: "+e);
+    }
+  }
+
+  function stopRecording(){
+    try{
+      if(recorder && recorder.state!=="inactive"){
+        recorder.stop();
+      }
+    }catch(e){
+      logLine("stopRecording error: "+e);
+    }
+    recorder=null;
+    recording=false;
+    recPill.textContent="rec: off";
+    recBtn.textContent="Record";
+  }
+
+  recBtn.onclick=()=>{
+    if(!recording) startRecording();
+    else stopRecording();
+  };
+
+  // ====== FILE LOADING ======
+  async function loadFile(f){
+    hasVideo=false; img=null;
+    sourceReady=false; paintSeeded=false;
+    edgeDirty=true;
+
+    const url=URL.createObjectURL(f);
+    logLine(`Loading: ${f.name} type=${f.type} size=${f.size}`);
+
+    if(f.type.startsWith("video/")){
+      hasVideo=true;
+
+      // Use the DOM <video id="rawVideo"> element as the ONLY video element
+      video = rawVideoThumb;
+      video.playsInline = true;
+      video.loop = true;
+      video.preload = "auto";
+      video.src = url;
+
+      // Keep unmuted but silent (volume=0) for Safari decode stability
+      video.muted = false;
+      video.volume = 0.0;
+
+      // lightweight debug
+      ["loadedmetadata","loadeddata","canplay","playing","pause","stalled","waiting","error"].forEach(evt=>{
+        video.addEventListener(evt, ()=>{
+          const err=video.error?` code=${video.error.code}`:"";
+          logLine(`VIDEO ${evt} rs=${video.readyState} t=${(video.currentTime||0).toFixed(3)} w=${video.videoWidth} h=${video.videoHeight}${err}`);
+        }, {passive:true});
+      });
+
+      video.onloadedmetadata=()=>{
+        setStatus("Video metadata loaded. Waiting for drawable frame…");
+        modePill.textContent="ready (video)";
+      };
+
+      video.onloadeddata=()=>{
+        sampleFromVideo();
+        seedPaintFromSource();
+        setStatus("Video loaded. Click Start.");
+      };
+
+      video.oncanplay=async()=>{
+        await ensureAudioGraph();
+        await resumeAudio();
+        attachVideoCallbacks(video);
+        hookVideoAudio();
+
+        try{ await video.play(); logLine("video.play() ok."); }
+        catch(e){ logLine("video.play() blocked (needs user gesture): "+e); }
+
+        setMonitorGains();
+      };
+
+      video.onerror=()=>{ setStatus("Video decode failed. Try MP4 H.264."); modePill.textContent="error"; };
+
+    } else if(f.type.startsWith("image/")){
+      hasVideo=false;
+      video=null;
+      rawVideoThumb.removeAttribute("src"); rawVideoThumb.load();
+
+      const im=new Image();
+      img=im;
+      im.onload=()=>{
+        const ok=coverDrawTo(sctx,im);
+        sourceReady=!!ok;
+        seedPaintFromSource();
+        setStatus("Image loaded. Click Start.");
+        modePill.textContent="ready (image)";
+      };
+      im.onerror=()=>{ setStatus("Image failed to load."); modePill.textContent="error"; };
+      im.src=url;
+    } else {
+      setStatus("Unsupported file type.");
+      modePill.textContent="error";
+    }
+  }
+  fileEl.addEventListener("change",(e)=>{ const f=e.target.files && e.target.files[0]; if(f) loadFile(f); });
+
+  // ====== DIAGNOSTICS OVERLAY ======
+  let diagAlpha=0;
+  function drawDiagOverlay(msg){
+    if(!diagToggleEl.checked) return;
+    diagAlpha = Math.min(1, diagAlpha + 0.08);
+    vctx.save();
+    vctx.setTransform(1,0,0,1,0,0);
+    vctx.fillStyle=`rgba(0,0,0,${0.55*diagAlpha})`;
+    vctx.fillRect(0,0,VW,VH);
+    vctx.fillStyle=`rgba(255,80,110,${0.95*diagAlpha})`;
+    vctx.font="bold 26px system-ui, -apple-system, Segoe UI";
+    vctx.fillText("DIAGNOSTIC WARNING", 40, 70);
+    vctx.fillStyle=`rgba(255,255,255,${0.95*diagAlpha})`;
+    vctx.font="15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    const lines=msg.split("\n");
+    let y=110;
+    for(const line of lines){ vctx.fillText(line,40,y); y+=22; }
+    vctx.restore();
+  }
+
+  // ====== GRAIN TEXTURE ======
+  function regenGrain(){
+    const id=gctx.getImageData(0,0,grainC.width,grainC.height);
+    const d=id.data;
+    for(let i=0;i<d.length;i+=4){
+      const n=(Math.random()*255)|0;
+      d[i]=n; d[i+1]=n; d[i+2]=n;
+      d[i+3]=(60 + Math.random()*90)|0;
+    }
+    gctx.putImageData(id,0,0);
+  }
+  regenGrain();
+  let gOx=0, gOy=0, gVx=0.2, gVy=-0.15, gT=0;
+
+  function stepGrainMotion(energy){
+    const m=grainMotionEl.value;
+    gT += 0.016 + energy*0.04;
+
+    if(m==="orbit"){
+      gOx = Math.cos(gT*0.9)*40;
+      gOy = Math.sin(gT*1.1)*40;
+    } else if(m==="jitter"){
+      gOx += (Math.random()-0.5)*6*(0.3+energy);
+      gOy += (Math.random()-0.5)*6*(0.3+energy);
+    } else if(m==="randomwalk"){
+      gVx = lerp(gVx, (Math.random()-0.5)*2.4, 0.08);
+      gVy = lerp(gVy, (Math.random()-0.5)*2.4, 0.08);
+      gOx += gVx*(1+energy*2.0);
+      gOy += gVy*(1+energy*2.0);
+    } else if(m==="pingpong"){
+      gOx = Math.sin(gT*1.2)*60;
+      gOy = Math.sin(gT*0.8+1.3)*60;
+    } else if(m==="swirl"){
+      gOx = Math.sin(gT*1.1 + Math.sin(gT*0.7))*55;
+      gOy = Math.cos(gT*0.9 + Math.cos(gT*0.6))*55;
+    } else { // drift
+      gOx += (0.9+energy*2.2);
+      gOy -= (0.6+energy*1.7);
+    }
+
+    if(((gT*60)|0)%30===0) regenGrain();
+  }
+
+  // ====== COLOR HELPERS ======
+  function hexToRgb(hex){
+    const h=hex.replace("#","").trim();
+    const v=parseInt(h.length===3 ? h.split("").map(c=>c+c).join("") : h, 16);
+    return [(v>>16)&255, (v>>8)&255, v&255];
+  }
+  function rgbToHsl(r,g,b){
+    r/=255; g/=255; b/=255;
+    const max=Math.max(r,g,b), min=Math.min(r,g,b);
+    let h=0,s=0,l=(max+min)/2;
+    const d=max-min;
+    if(d!==0){
+      s = d / (1 - Math.abs(2*l-1));
+      switch(max){
+        case r: h=((g-b)/d)%6; break;
+        case g: h=((b-r)/d)+2; break;
+        case b: h=((r-g)/d)+4; break;
+      }
+      h*=60; if(h<0) h+=360;
+    }
+    return [h,s,l];
+  }
+  function hslToRgb(h,s,l){
+    h=((h%360)+360)%360;
+    const c=(1-Math.abs(2*l-1))*s;
+    const x=c*(1-Math.abs(((h/60)%2)-1));
+    const m=l-c/2;
+    let r1=0,g1=0,b1=0;
+    if(h<60){ r1=c; g1=x; }
+    else if(h<120){ r1=x; g1=c; }
+    else if(h<180){ g1=c; b1=x; }
+    else if(h<240){ g1=x; b1=c; }
+    else if(h<300){ r1=x; b1=c; }
+    else { r1=c; b1=x; }
+    return [clamp((r1+m)*255,0,255), clamp((g1+m)*255,0,255), clamp((b1+m)*255,0,255)];
+  }
+  function mixRgb(a,b,t){
+    return [lerp(a[0],b[0],t), lerp(a[1],b[1],t), lerp(a[2],b[2],t)];
+  }
+
+  function computeBrushRgbFromSource(r,g,b,lumin01){
+    const mode=colorModeEl.value;
+    const hueShift=Number(hueShiftEl.value)||0;
+    const satMul=Number(satEl.value)||1;
+    const briMul=Number(briEl.value)||1;
+    const envInf=Number(envInfluenceEl.value)||0;
+
+    const p1=hexToRgb(pal1El.value);
+    const p2=hexToRgb(pal2El.value);
+    const p3=hexToRgb(pal3El.value);
+
+    // Palette mapping by luminance
+    let pal=p1;
+    if(lumin01<0.45) pal=mixRgb(p1,p2, clamp(lumin01/0.45,0,1));
+    else pal=mixRgb(p2,p3, clamp((lumin01-0.45)/0.55,0,1));
+
+    let out=[r,g,b];
+
+    if(mode==="palette"){
+      out=pal;
+    } else if(mode==="blend"){
+      const tSP=clamp(0.45 + envEnergy*0.25, 0, 1);
+      out=mixRgb(out, pal, tSP);
+      if(envEnabled){
+        out=mixRgb(out, envAvg, envInf*0.55);
+      }
+    } else {
+      // source mode: optionally bias toward env
+      if(envEnabled){
+        out=mixRgb(out, envAvg, envInf*0.20);
+      }
+    }
+
+    // Apply hue/sat/bri
+    let [h,s,l]=rgbToHsl(out[0],out[1],out[2]);
+    h+=hueShift;
+    s=clamp(s*satMul,0,1);
+    l=clamp(l*briMul,0,1);
+    out=hslToRgb(h,s,l);
+
+    return out;
+  }
+
+  // ====== SKILL EVOLUTION ======
+  let skill=0;
+  let skillTarget=0;
+  let runSeconds=0;
+
+  function updateSkill(dt, energy){
+    const lr=Number(learnRateEl.value)||0;
+    runSeconds+=dt;
+    const timeBoost=clamp(runSeconds/120,0,1);
+    const energyBoost=clamp(energy*0.35,0,0.35);
+    skillTarget=clamp(0.05 + timeBoost*0.90 + energyBoost, 0, 1);
+    const k=0.001 + lr*0.006;
+    skill=lerp(skill, skillTarget, k);
+    skillPill.textContent=`skill: ${skill.toFixed(2)}`;
+  }
+
+  function recomputeEdgeHeatIfNeeded(){
+    if(!edgeDirty || !sourceReady) return;
+    edgeDirty=false;
+
+    edgeCtx.drawImage(src, 0,0, edgeC.width, edgeC.height);
+    const img=edgeCtx.getImageData(0,0,edgeC.width,edgeC.height).data;
+
+    if(!edgeHeat) edgeHeat=new Float32Array(edgeC.width*edgeC.height);
+
+    const W=edgeC.width, H=edgeC.height;
+    const lum=new Float32Array(W*H);
+    for(let i=0,p=0;i<lum.length;i++,p+=4){
+      lum[i]=(0.2126*img[p]+0.7152*img[p+1]+0.0722*img[p+2])/255;
+    }
+
+    let maxMag=1e-6;
+    for(let y=1;y<H-1;y++){
+      for(let x=1;x<W-1;x++){
+        const i=y*W+x;
+        const gx=
+          (-1*lum[i-W-1]) + (1*lum[i-W+1]) +
+          (-2*lum[i-1])   + (2*lum[i+1]) +
+          (-1*lum[i+W-1]) + (1*lum[i+W+1]);
+        const gy=
+          (-1*lum[i-W-1]) + (-2*lum[i-W]) + (-1*lum[i-W+1]) +
+          ( 1*lum[i+W-1]) + ( 2*lum[i+W]) + ( 1*lum[i+W+1]);
+        const mag=Math.sqrt(gx*gx+gy*gy);
+        edgeHeat[i]=mag;
+        if(mag>maxMag) maxMag=mag;
+      }
+    }
+    const inv=1/maxMag;
+    for(let i=0;i<edgeHeat.length;i++){
+      edgeHeat[i]=clamp(edgeHeat[i]*inv,0,1);
+    }
+  }
+
+  // ====== PAINT ENGINE ======
+  function getEnergy(){
+    // Update meters
+    vidRMS = rmsFromAnalyser(analyserVideo);
+    micRMS = rmsFromAnalyser(analyserMic);
+
+    const mode=audioModeEl.value;
+    const mm=Number(micMixEl.value);
+    const impact=Number(micImpactEl.value);
+    let mix=0;
+
+    if(mode==="video"){
+      mix=vidRMS;
+    } else if(mode==="mic"){
+      mix=micRMS * impact;
+    } else { // both
+      mix=(1-mm)*vidRMS + (mm*(micRMS*impact));
+    }
+
+    const gate=Number(gateEl.value);
+    const punch=Number(punchEl.value);
+
+    // Apply floor/gate, then punch
+    const floor=silenceFloor || 0;
+    let e = Math.max(0, mix - Math.max(gate,floor));
+    e = clamp(e * (1 + punch*4.0), 0, 1);
+
+    mixRMS = e;
+    return e;
+  }
+
+  // pick stroke position with edge bias (increasing with skill)
+  function pickPos(){
+    // fallback random
+    let x = Math.random()*R;
+    let y = Math.random()*R;
+    if(!edgeHeat || skill < 0.08) return [x,y,0];
+
+    const W=edgeC.width, H=edgeC.height;
+    const tries = 6 + Math.floor(skill*14);
+    let best=null, bestScore=-1;
+
+    for(let i=0;i<tries;i++){
+      const rx=Math.random()*R, ry=Math.random()*R;
+      const ex = clamp(Math.floor((rx/R)*W),0,W-1);
+      const ey = clamp(Math.floor((ry/R)*H),0,H-1);
+      const v = edgeHeat[ey*W+ex] || 0;
+      // Score: edge strength, plus a little randomness so it doesn't lock onto one contour
+      const score = v*(0.75 + 0.5*Math.random());
+      if(score>bestScore){
+        bestScore=score; best=[rx,ry,v];
+      }
+    }
+    // With higher skill, we more often accept edge-biased picks
+    const accept = clamp(0.35 + skill*0.60, 0, 0.98);
+    if(Math.random() < accept) return best;
+    return [x,y,0];
+  }
+
+  function sampleSrcPixel(x,y){
+    // Clamp
+    const ix=clamp(Math.floor(x),0,R-1);
+    const iy=clamp(Math.floor(y),0,R-1);
+    try{
+      const d=sctx.getImageData(ix,iy,1,1).data;
+      const r=d[0], g=d[1], b=d[2];
+      const lum=(0.2126*r+0.7152*g+0.0722*b)/255;
+      return [r,g,b,lum];
+    }catch{
+      return [255,255,255,1];
+    }
+  }
+
+  function applyWarp(ctx, energy){
+    const w = Number(warpEl.value);
+    const motion = motionToggleEl.checked ? (Math.abs(tiltX)+Math.abs(tiltY))*0.5 : 0;
+    const warpAmt = w*(0.35 + energy*0.90 + motion*0.60);
+
+    // A tiny shear/rotate wobble
+    const ang = (Math.sin(gT*0.8)+tiltX*0.6) * 0.06 * warpAmt;
+    const shx = (Math.cos(gT*0.9)+tiltY*0.6) * 0.10 * warpAmt;
+    const shy = (Math.sin(gT*0.7)-tiltX*0.4) * 0.10 * warpAmt;
+
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.translate(R/2, R/2);
+    ctx.rotate(ang);
+    ctx.transform(1, shy, shx, 1, 0, 0);
+    ctx.translate(-R/2, -R/2);
+  }
+
+  function strokeStyleFor(r,g,b,a){
+    return `rgba(${r.toFixed(0)},${g.toFixed(0)},${b.toFixed(0)},${clamp(a,0,1).toFixed(3)})`;
+  }
+
+  function paintStroke(kind, x,y, energy, edgeV){
+    const baseSize = Number(brushSizeEl.value);
+    const size = baseSize * (0.70 + energy*1.25) * (0.85 + skill*0.35);
+    const mix = Number(brushMixEl.value);
+
+    const [sr,sg,sb,lum] = sampleSrcPixel(x,y);
+    const [r,g,b] = computeBrushRgbFromSource(sr,sg,sb,lum);
+
+    // opacity: more energy -> more paint; more skill -> cleaner
+    const opBase = Number(paintOpacityEl.value);
+    let a = opBase * (0.30 + 0.90*energy) * (0.70 + 0.35*skill);
+    // edge strokes slightly stronger
+    a *= (0.80 + 0.50*edgeV*skill);
+
+    pctx.save();
+    applyWarp(pctx, energy);
+    pctx.globalCompositeOperation="source-over";
+    pctx.globalAlpha=1;
+
+    const rot = (Math.random()*TAU) + (motionToggleEl.checked ? tiltX*0.9 : 0);
+
+    // "skill" reduces chaos, pushes toward source detail
+    const jitter = (1-skill) * (2.0 + 6.0*mix) + (1-edgeV)*1.5;
+    const jx = (Math.random()-0.5)*jitter*size;
+    const jy = (Math.random()-0.5)*jitter*size;
+
+    const px = x + jx;
+    const py = y + jy;
+
+    if(kind==="auto"){
+      // choose from preset
+      const p=presets[mediumEl.value] || presets.photographic;
+      kind=p.brush;
+    }
+
+    // Slight color drift for extra "life"
+    const drift = Number(colorDriftEl.value);
+    let rr=r, gg=g, bb=b;
+    if(drift>0){
+      const t = (Math.sin(gT*0.9 + x*0.01)+1)*0.5;
+      const [h,s,l]=rgbToHsl(r,g,b);
+      const out=hslToRgb(h + (t-0.5)*60*drift, clamp(s*(1+0.30*drift),0,1), clamp(l*(1+0.15*drift),0,1));
+      rr=out[0]; gg=out[1]; bb=out[2];
+    }
+
+    pctx.fillStyle = strokeStyleFor(rr,gg,bb,a);
+    pctx.strokeStyle = strokeStyleFor(rr,gg,bb,a);
+    pctx.lineCap="round";
+    pctx.lineJoin="round";
+
+    // Brush implementations
+    if(kind==="wash"){
+      pctx.beginPath();
+      pctx.ellipse(px,py, size*0.95, size*0.75, rot, 0, TAU);
+      pctx.fill();
+    }
+    else if(kind==="drybrush"){
+      const n=6 + Math.floor(energy*10);
+      for(let i=0;i<n;i++){
+        const dx=(Math.random()-0.5)*size*2;
+        const dy=(Math.random()-0.5)*size*1.2;
+        pctx.globalAlpha = 1;
+        pctx.fillStyle = strokeStyleFor(rr,gg,bb, a*(0.35+Math.random()*0.55));
+        pctx.fillRect(px+dx, py+dy, 1+Math.random()*2, 1+Math.random()*2);
+      }
+    }
+    else if(kind==="stipple"){
+      const n=10 + Math.floor(size*0.6) + Math.floor(energy*12);
+      for(let i=0;i<n;i++){
+        const dx=(Math.random()-0.5)*size*2;
+        const dy=(Math.random()-0.5)*size*2;
+        const rad=0.6+Math.random()*1.6*(0.8+energy);
+        pctx.beginPath();
+        pctx.arc(px+dx, py+dy, rad, 0, TAU);
+        pctx.fill();
+      }
+    }
+    else if(kind==="hatch"){
+      const len=size*(1.4+energy*1.2);
+      const step=2 + (1-skill)*4;
+      pctx.lineWidth=1.0 + (1-skill)*1.2;
+      pctx.beginPath();
+      for(let t=-len;t<=len;t+=step){
+        const ox=Math.cos(rot)*t, oy=Math.sin(rot)*t;
+        pctx.moveTo(px+ox - Math.sin(rot)*len, py+oy + Math.cos(rot)*len);
+        pctx.lineTo(px+ox + Math.sin(rot)*len, py+oy - Math.cos(rot)*len);
+      }
+      pctx.stroke();
+    }
+    else if(kind==="rake"){
+      pctx.lineWidth=0.8 + energy*1.2;
+      const stripes=4 + Math.floor(energy*6);
+      const len=size*(1.6+energy*1.2);
+      for(let i=0;i<stripes;i++){
+        const off=(i-(stripes-1)/2)*2.2*(0.7+energy);
+        pctx.beginPath();
+        pctx.moveTo(px + Math.cos(rot)*(-len) + Math.sin(rot)*off, py + Math.sin(rot)*(-len) - Math.cos(rot)*off);
+        pctx.lineTo(px + Math.cos(rot)*(len) + Math.sin(rot)*off,  py + Math.sin(rot)*(len) - Math.cos(rot)*off);
+        pctx.stroke();
+      }
+    }
+    else if(kind==="ribbon"){
+      pctx.globalAlpha=1;
+      pctx.fillStyle = strokeStyleFor(rr,gg,bb,a*0.85);
+      const w=size*0.55;
+      const len=size*(1.8+energy*1.4);
+      pctx.save();
+      pctx.translate(px,py);
+      pctx.rotate(rot);
+      pctx.beginPath();
+      pctx.roundRect(-len*0.5, -w*0.5, len, w, w*0.4);
+      pctx.fill();
+      pctx.restore();
+    }
+    else if(kind==="calligraphy"){
+      pctx.save();
+      pctx.translate(px,py);
+      pctx.rotate(rot);
+      pctx.scale(1.6,0.6);
+      pctx.beginPath();
+      pctx.arc(0,0,size*0.7,0,TAU);
+      pctx.fill();
+      pctx.restore();
+    }
+    else if(kind==="knife" || kind==="impasto"){
+      pctx.save();
+      pctx.translate(px,py);
+      pctx.rotate(rot);
+      const len=size*(2.0+energy*1.4);
+      const w=size*(0.55+energy*0.35);
+      pctx.globalAlpha=1;
+      pctx.fillStyle=strokeStyleFor(rr,gg,bb,a*(0.75+0.35*energy));
+      pctx.beginPath();
+      pctx.moveTo(-len*0.5, -w*0.35);
+      pctx.quadraticCurveTo(0, -w*0.85, len*0.5, 0);
+      pctx.quadraticCurveTo(0, w*0.85, -len*0.5, w*0.35);
+      pctx.closePath();
+      pctx.fill();
+      pctx.restore();
+    }
+    else if(kind==="splatter"){
+      const n=8 + Math.floor(energy*26);
+      for(let i=0;i<n;i++){
+        const dx=(Math.random()-0.5)*size*3.2;
+        const dy=(Math.random()-0.5)*size*3.2;
+        const rad=(0.6+Math.random()*2.4)*(0.8+energy);
+        pctx.fillStyle=strokeStyleFor(rr,gg,bb, a*(0.25+Math.random()*0.65));
+        pctx.beginPath();
+        pctx.arc(px+dx, py+dy, rad, 0, TAU);
+        pctx.fill();
+      }
+    }
+    else if(kind==="airbrush"){
+      const n=3 + Math.floor(energy*6);
+      for(let i=0;i<n;i++){
+        const rad=size*(0.75 + i*0.35);
+        pctx.fillStyle=strokeStyleFor(rr,gg,bb, a*(0.20/(i+1)));
+        pctx.beginPath();
+        pctx.arc(px,py, rad, 0, TAU);
+        pctx.fill();
+      }
+    }
+    else if(kind==="contour" || kind==="edgeink"){
+      // edge-aware: ink strongest at edges / higher skill
+      const w=1.0 + 2.5*edgeV*(0.2+skill);
+      pctx.lineWidth=w;
+      pctx.strokeStyle=strokeStyleFor(rr,gg,bb, a*(0.55+0.70*edgeV));
+      const len=size*(1.4+energy*1.2);
+      pctx.beginPath();
+      pctx.moveTo(px - Math.cos(rot)*len*0.5, py - Math.sin(rot)*len*0.5);
+      pctx.lineTo(px + Math.cos(rot)*len*0.5, py + Math.sin(rot)*len*0.5);
+      pctx.stroke();
+    }
+    else if(kind==="smudge"){
+      // smear a tiny piece of the current paint
+      const sw=size*(0.9+energy*0.8);
+      const sh=size*(0.5+energy*0.5);
+      pctx.globalAlpha=1;
+      pctx.drawImage(paint, px-sw*0.5, py-sh*0.5, sw, sh, px+(Math.cos(rot)*sw*0.15), py+(Math.sin(rot)*sh*0.15), sw, sh);
+      pctx.fillStyle=strokeStyleFor(rr,gg,bb,a*0.25);
+      pctx.beginPath();
+      pctx.ellipse(px,py, sw*0.35, sh*0.35, rot, 0, TAU);
+      pctx.fill();
+    }
+    else if(kind==="bristle"){
+      const br=5 + Math.floor(energy*12);
+      pctx.lineWidth=0.9 + (1-skill)*1.2;
+      for(let i=0;i<br;i++){
+        const off=(i-(br-1)/2)*0.9*(0.5+energy);
+        pctx.strokeStyle=strokeStyleFor(rr,gg,bb,a*(0.35+Math.random()*0.55));
+        const len=size*(1.2+energy*1.3);
+        pctx.beginPath();
+        pctx.moveTo(px - Math.cos(rot)*len*0.4 + Math.sin(rot)*off, py - Math.sin(rot)*len*0.4 - Math.cos(rot)*off);
+        pctx.lineTo(px + Math.cos(rot)*len*0.6 + Math.sin(rot)*off, py + Math.sin(rot)*len*0.6 - Math.cos(rot)*off);
+        pctx.stroke();
+      }
+    }
+    else if(kind==="pixel"){
+      const s = Math.max(2, Math.floor(size*(0.45+energy*0.55)));
+      pctx.globalAlpha=1;
+      pctx.fillStyle=strokeStyleFor(rr,gg,bb,a);
+      pctx.fillRect(Math.floor(px/s)*s, Math.floor(py/s)*s, s, s);
+    }
+    else {
+      // fallback dot
+      pctx.beginPath();
+      pctx.arc(px,py,size*0.55,0,TAU);
+      pctx.fill();
+    }
+
+    pctx.restore();
+  }
+
+  function renderComposite(){
+    // Post: feedback + grain + composite
+    const fb=Number(feedbackEl.value);
+    postCtx.setTransform(1,0,0,1,0,0);
+
+    // feedback blend of paint into itself (persistence)
+    postCtx.globalCompositeOperation="source-over";
+    postCtx.globalAlpha=1;
+    postCtx.drawImage(paint,0,0);
+
+    // fade a bit (feedback)
+    postCtx.globalCompositeOperation="source-over";
+    postCtx.globalAlpha=(1-fb)*0.85;
+    postCtx.fillStyle="rgba(0,0,0,1)";
+    postCtx.fillRect(0,0,R,R);
+
+    // add grain
+    const g=Number(grainEl.value);
+    if(g>0){
+      postCtx.globalAlpha=g*0.55;
+      postCtx.globalCompositeOperation="overlay";
+      postCtx.drawImage(grainC, gOx, gOy, R, R);
+    }
+
+    // merge src and paint into the VIEW according to view mode
+    const mode=viewModeEl.value;
+    vctx.setTransform(1,0,0,1,0,0);
+    vctx.clearRect(0,0,VW,VH);
+
+    // scale internal R->view 1024
+    const sx=VW/R, sy=VH/R;
+    vctx.setTransform(sx,0,0,sy,0,0);
+
+    if(mode==="src"){
+      vctx.globalAlpha=1;
+      vctx.globalCompositeOperation="source-over";
+      vctx.drawImage(src,0,0);
+    } else if(mode==="paint"){
+      vctx.globalAlpha=1;
+      vctx.globalCompositeOperation="source-over";
+      vctx.drawImage(post,0,0);
+    } else if(mode==="rawoverlay" && hasVideo && video){
+      vctx.globalAlpha=1;
+      vctx.globalCompositeOperation="source-over";
+      vctx.drawImage(post,0,0);
+      // overlay raw video lightly (for debug)
+      vctx.globalAlpha=0.25;
+      vctx.drawImage(src,0,0);
+    } else {
+      // composite
+      vctx.globalCompositeOperation="source-over";
+      vctx.globalAlpha=Number(srcOpacityEl.value);
+      vctx.drawImage(src,0,0);
+
+      vctx.globalCompositeOperation=compOpEl.value;
+      vctx.globalAlpha=Number(paintOpacityEl.value);
+      vctx.drawImage(post,0,0);
+    }
+
+    // thumbnails
+    srcT.setTransform(srcThumb.width/R,0,0,srcThumb.height/R,0,0);
+    srcT.drawImage(src,0,0);
+    paintT.setTransform(paintThumb.width/R,0,0,paintThumb.height/R,0,0);
+    paintT.drawImage(paint,0,0);
+    postT.setTransform(postThumb.width/R,0,0,postThumb.height/R,0,0);
+    postT.drawImage(post,0,0);
+
+    rawInfo.textContent = hasVideo && video ? `${video.videoWidth||0}×${video.videoHeight||0}` : "n/a";
+    srcInfo.textContent = `${R}×${R}`;
+    paintInfo.textContent = `${R}×${R}`;
+    postInfo.textContent = `${R}×${R}`;
+  }
+
+  // ====== MAIN LOOP ======
+  let lastT=0;
+  let accT=0;
+
+  function frame(t){
+    if(!running) return;
+    const dt=Math.min(0.05,(t-lastT)/1000||0.016);
+    lastT=t;
+
+    // keep video alive on some iOS cases
+    if(hasVideo && video && video.paused){
+      video.play().catch(()=>{});
+    }
+
+    // sample src
+    if(hasVideo) sampleFromVideo();
+
+    // env
+    updateEnvSample();
+
+    // audio energy
+    const energy=getEnergy();
+
+    // skill + edges
+    updateSkill(dt, energy);
+    recomputeEdgeHeatIfNeeded();
+
+    // grain motion
+    stepGrainMotion(energy);
+
+    // paint strokes
+    const fpsCap = clamp(Number(fpsEl.value)||30, 8, 60);
+    accT += dt;
+    const step=1/fpsCap;
+    if(accT>=step){
+      accT%=step;
+
+      const strokes = Math.floor(Number(strokeRateEl.value) * (0.55 + energy*1.25 + envEnergy*0.45));
+      const kind = brushModeEl.value;
+
+      for(let i=0;i<strokes;i++){
+        const [x,y,ev]=pickPos();
+        paintStroke(kind, x,y, energy, ev);
+      }
+    }
+
+    // meter UI
+    const mix01=clamp(mixRMS,0,1);
+    meterText.textContent = `VID ${vidRMS.toFixed(3)} | MIC ${micRMS.toFixed(3)} | MIX ${mix01.toFixed(3)} | ENV ${envEnergy.toFixed(3)}`;
+    meterFill.style.width = `${Math.round(mix01*100)}%`;
+
+    // composite & draw
+    postCtx.setTransform(1,0,0,1,0,0);
+    postCtx.clearRect(0,0,R,R);
+    postCtx.drawImage(paint,0,0);
+    renderComposite();
+
+    requestAnimationFrame(frame);
+  }
+
+  function start(){
+    if(running) return;
+    if(!sourceReady){
+      setStatus("Load an image or video first.");
+      return;
+    }
+    running=true;
+    modePill.textContent="running";
+    diagAlpha=0;
+    setStatus("Running. Use controls live; press Record to capture.");
+    requestAnimationFrame((t)=>{ lastT=t; frame(t); });
+  }
+
+  function stop(){
+    running=false;
+    modePill.textContent="stopped";
+    setStatus("Stopped.");
+  }
+
+  function resetAll(){
+    stop();
+    // clear and reseed
+    pctx.setTransform(1,0,0,1,0,0);
+    pctx.clearRect(0,0,R,R);
+    paintSeeded=false;
+    seedPaintFromSource();
+    skill=0; skillTarget=0; runSeconds=0;
+    diagAlpha=0;
+    setStatus("Reset done.");
+  }
+
+  function panic(){
+    // stop everything quickly
+    stop();
+    stopRecording();
+    try{ if(AC) AC.suspend(); }catch{}
+    try{ if(micStream) micStream.getTracks().forEach(t=>t.stop()); }catch{}
+    micStream=null; micNode=null;
+    try{ stopEnvCam(); }catch{}
+    setStatus("Panic: stopped audio/mic/env/recording.");
+    logLine("PANIC executed.");
+  }
+
+  startBtn.onclick=async()=>{
+    await ensureAudioGraph();
+    await resumeAudio();
+    if(video){
+      // Start is a user gesture: attempt play now for iOS
+      try{ await video.play(); }catch{}
+      hookVideoAudio();
+      setMonitorGains();
+    }
+    start();
+  };
+
+  stopBtn.onclick=()=>stop();
+  resetBtn.onclick=()=>resetAll();
+  panicBtn.onclick=()=>panic();
+
+  // keep monitor gains in sync on load
+  setMonitorGains();
+
+  // graceful suspend/resume on tab visibility (helps iOS)
+  document.addEventListener("visibilitychange",()=>{
+    if(!AC) return;
+    if(document.hidden){
+      // allow suspend to save power
+      AC.suspend().catch(()=>{});
+    } else {
+      AC.resume().catch(()=>{});
+    }
+  });
+
+  // initial preset
+  applyPreset(mediumEl.value);
+})();
+</script>
+</body>
+</html>
+
